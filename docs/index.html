@@ -178,42 +178,43 @@
     .catch(function(){ /* fallback hrefovi (releases/latest) vec postavljeni u HTML-u */ });
 
   if(!window.supabase || !window.supabase.createClient){ show("stError"); $("errDetail").textContent="Could not load the sign-in library. Check your connection and reload."; return; }
-  var sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON, { auth:{ detectSessionInUrl:true, persistSession:false } });
 
-  // ---- Ako je Supabase vratio gresku u hash-u (istekao/nevazeci token) ----
-  var hp = new URLSearchParams((location.hash||"").replace(/^#/,""));
-  if(hp.get("error")){
-    show("stError");
-    var d = hp.get("error_description");
-    if(d) $("errDetail").textContent = decodeURIComponent(d.replace(/\+/g," "));
-    return;
-  }
-
+  function decode(s){ try{ return decodeURIComponent((s||"").replace(/\+/g," ")); }catch(e){ return s||""; } }
+  function fail(msg){ show("stError"); if(msg) $("errDetail").textContent = msg; }
   function toForm(session){
-    if(!session) return false;
+    if(!session){ fail(); return; }
     show("stForm");
     var em = session.user && session.user.email;
     $("formEmail").textContent = em ? ("for "+em) : "";
-    return true;
   }
 
-  var settled = false;
-  sb.auth.onAuthStateChange(function(_e, session){ if(!settled && session){ settled=true; toForm(session); } });
-  sb.auth.getSession().then(function(res){
-    var s = res.data && res.data.session;
-    if(s){ settled=true; toForm(s); }
-    else {
-      // token se mozda jos obradjuje iz URL-a; sacekaj pa proglasi nevazecim
-      setTimeout(function(){
-        if(settled) return;
-        sb.auth.getSession().then(function(r2){
-          var s2 = r2.data && r2.data.session;
-          if(s2){ settled=true; toForm(s2); }
-          else { settled=true; show("stError"); }
-        });
-      }, 2200);
-    }
-  });
+  // Parsiraj URL SAM, PRE kreiranja klijenta (da supabase ne pojede hash pre nas). Supabase /verify
+  // link redirect-uje sa sesijom u HASH-u (#access_token) [implicit], greske u #error_description,
+  // a neki configovi koriste ?token_hash&type. Pokrivamo sve.
+  var hp = new URLSearchParams((location.hash||"").replace(/^#/,""));
+  var qp = new URLSearchParams(location.search||"");
+  var urlErr = hp.get("error_description") || hp.get("error") || qp.get("error_description") || qp.get("error");
+  var accessToken = hp.get("access_token");
+  var refreshToken = hp.get("refresh_token");
+  var tokenHash = qp.get("token_hash");
+  var otpType = qp.get("type");
+
+  var sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON,
+           { auth:{ detectSessionInUrl:false, persistSession:false, flowType:"implicit" } });
+
+  if(urlErr){
+    fail(decode(urlErr));
+  } else if(accessToken){
+    sb.auth.setSession({ access_token: accessToken, refresh_token: refreshToken || "" })
+      .then(function(r){ (r.error || !(r.data && r.data.session)) ? fail(r.error && r.error.message) : toForm(r.data.session); })
+      .catch(function(){ fail("Could not verify this link. Please request a new one."); });
+  } else if(tokenHash){
+    sb.auth.verifyOtp({ token_hash: tokenHash, type: otpType || "invite" })
+      .then(function(r){ (r.error || !(r.data && r.data.session)) ? fail(r.error && r.error.message) : toForm(r.data.session); })
+      .catch(function(){ fail("Could not verify this link. Please request a new one."); });
+  } else {
+    fail();  // nema tokena -> nevazeci/direktan pristup
+  }
 
   // ---- Postavljanje lozinke ----
   $("btnSet").addEventListener("click", function(){
